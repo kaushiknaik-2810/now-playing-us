@@ -2146,13 +2146,26 @@ function qrSvgStandalone(slug, size){
   if (!svg) return '';
   return svg.replace('<svg ', '<svg width="' + size + '" height="' + size + '" ');
 }
-/* Save/print: render the inline SVG to a 1024px PNG in the
-   browser and download that (a plain SVG download fails on
-   Android Chrome). If anything in that chain fails, open the
-   QR image in a new tab instead so it can still be saved. */
+/* Save/print: render the inline SVG onto a labelled cream
+   card (1024x1280 PNG) in the browser and download that (a
+   plain SVG download fails on Android Chrome). The coupon
+   name is drawn big ON the image, above the QR, so a saved
+   PNG says which coupon it is without opening the filename.
+   The QR is drawn at 820px = 41 modules x 20px, unscaled, on
+   the same cream as its own background, with clear space all
+   round it — its quiet zone stays intact and it still scans.
+   If anything in that chain fails, open the QR image in a
+   new tab instead so it can still be saved. */
+var QR_PNG_TITLES = {
+  'playlist': 'OUR PLAYLIST',
+  'movie-date': 'MOVIE DATE PASS',
+  'yes-day': 'YES DAY',
+  'handwritten-letter': 'HANDWRITTEN LETTER'
+};
 function downloadQrPng(slug){
-  var svg = qrSvgStandalone(slug, 1024);
+  var svg = qrSvgStandalone(slug, 820);
   if (!svg) return;
+  var title = QR_PNG_TITLES[slug] || slug.replace(/-/g, ' ').toUpperCase();
   var svgUrl = URL.createObjectURL(new Blob([svg], {type: 'image/svg+xml;charset=utf-8'}));
   function fallback(){
     var opened = window.open(svgUrl, '_blank');
@@ -2161,13 +2174,32 @@ function downloadQrPng(slug){
   try {
     var img = new Image();
     img.onload = function(){
+      function render(){
       try {
         var canvas = document.createElement('canvas');
-        canvas.width = 1024; canvas.height = 1024;
+        canvas.width = 1024; canvas.height = 1280;
         var ctx = canvas.getContext('2d');
         ctx.fillStyle = '#fff8ea';
-        ctx.fillRect(0, 0, 1024, 1024);
-        ctx.drawImage(img, 0, 0, 1024, 1024);
+        ctx.fillRect(0, 0, 1024, 1280);
+        ctx.strokeStyle = 'rgba(138,61,29,.45)';
+        ctx.lineWidth = 4;
+        ctx.setLineDash([14, 10]);
+        ctx.strokeRect(36, 36, 952, 1208);
+        ctx.setLineDash([]);
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        var titleSize = 96;
+        ctx.font = '800 ' + titleSize + 'px "Baloo 2", sans-serif';
+        while (ctx.measureText(title).width > 880 && titleSize > 40){
+          titleSize -= 4;
+          ctx.font = '800 ' + titleSize + 'px "Baloo 2", sans-serif';
+        }
+        ctx.fillStyle = '#8a3d1d';
+        ctx.fillText(title, 512, 128);
+        ctx.drawImage(img, 102, 200, 820, 820);
+        ctx.font = '700 64px "Caveat", cursive';
+        ctx.fillStyle = '#7a5a48';
+        ctx.fillText('scan to redeem ♪', 512, 1112);
         if (!canvas.toBlob){ fallback(); return; }
         canvas.toBlob(function(blob){
           if (!blob){ fallback(); return; }
@@ -2184,6 +2216,17 @@ function downloadQrPng(slug){
           }, 4000);
         }, 'image/png');
       } catch (err){ fallback(); }
+      }
+      /* Draw with the page fonts once they are ready so the
+         coupon name renders in Baloo/Caveat, not a fallback. */
+      if (document.fonts && document.fonts.load){
+        Promise.all([
+          document.fonts.load('800 96px "Baloo 2"'),
+          document.fonts.load('700 64px "Caveat"')
+        ]).then(render, render);
+      } else {
+        render();
+      }
     };
     img.onerror = fallback;
     img.src = svgUrl;
