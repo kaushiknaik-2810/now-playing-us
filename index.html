@@ -834,6 +834,7 @@ body.player-on .inner:after{content:"";flex:none;height:97px}
 .gift-progress.done{background:linear-gradient(145deg,#f0d48a,#c9a24b);border-color:#a87c2e;color:#3a2417}
 .coupons{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:18px}
 .coupon{position:relative;height:clamp(146px,21.5dvh,190px);perspective:900px;cursor:pointer;border-radius:18px}
+.coupon{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
 .coupon:focus-visible{outline:3px solid var(--gold);outline-offset:3px}
 .page.active .coupon{animation:couponIn .65s cubic-bezier(.2,1.45,.35,1) both}
 .page.active .coupon:nth-child(1){animation-delay:.8s}
@@ -2607,10 +2608,31 @@ document.querySelectorAll('.ticket').forEach(function(t){
 });
 
 /* GIFTS coupons: tap flips, first open pops + stamps and
-   counts toward progress. Opened state lives in the DOM, so
-   it persists in-session across page changes. */
+   counts toward progress. Opened state is saved in
+   localStorage on this device, so the stamp + count survive
+   a reload.
+   Owner tweak (no visible hint for the recipient):
+   press and hold a coupon for ~1.2s to toggle its opened
+   state on/off without flipping it. In the console:
+   toggleCoupon(0..3) flips one, resetCoupons() clears all. */
 var openedCoupons = {};
 var giftProgress = document.getElementById('giftProgress');
+var COUPON_STORE_KEY = 'nowPlayingUs.openedCoupons.v1';
+function saveOpenedCoupons(){
+  try {
+    localStorage.setItem(COUPON_STORE_KEY,
+      JSON.stringify(Object.keys(openedCoupons)));
+  } catch (e) { /* private mode / blocked storage: in-session only */ }
+}
+function loadOpenedCoupons(){
+  try {
+    var raw = localStorage.getItem(COUPON_STORE_KEY);
+    if (!raw) return;
+    JSON.parse(raw).forEach(function(k){
+      if (/^[0-3]$/.test(String(k))) openedCoupons[k] = true;
+    });
+  } catch (e) { /* corrupted/blocked: start fresh */ }
+}
 function updateGiftProgress(){
   var n = Object.keys(openedCoupons).length;
   if (!giftProgress) return;
@@ -2633,7 +2655,50 @@ function couponSparkles(coupon){
     anim.onfinish = (function(el){ return function(){ el.remove(); }; })(s);
   }
 }
+function couponPulse(coupon, haptic){
+  coupon.classList.remove('just-opened');
+  void coupon.offsetWidth; /* restart the pop */
+  coupon.classList.add('just-opened');
+  setTimeout(function(){ coupon.classList.remove('just-opened'); }, 560);
+  if (haptic && navigator.vibrate) navigator.vibrate(35);
+}
+/* Set one coupon's opened state (stamp + count + storage).
+   Returns the new state. Does not flip the tile. */
+function setCouponOpened(coupon, on){
+  if (on) openedCoupons[coupon.dataset.coupon] = true;
+  else delete openedCoupons[coupon.dataset.coupon];
+  coupon.classList.toggle('opened', !!on);
+  saveOpenedCoupons();
+  updateGiftProgress();
+  return !!on;
+}
+function toggleCouponState(coupon){
+  var on = setCouponOpened(coupon, !openedCoupons[coupon.dataset.coupon]);
+  couponPulse(coupon, true);
+  if (on) couponSparkles(coupon);
+  return on;
+}
+/* Console helpers for the owner: toggleCoupon(0) .. toggleCoupon(3),
+   resetCoupons() to mark every coupon unopened again. */
+window.toggleCoupon = function(i){
+  var coupon = document.querySelector('.coupon[data-coupon="' + i + '"]');
+  if (!coupon){
+    console.log('toggleCoupon: use 0, 1, 2 or 3');
+    return null;
+  }
+  var on = toggleCouponState(coupon);
+  console.log('coupon ' + i + ' is now ' + (on ? 'opened' : 'unopened'));
+  return on;
+};
+window.resetCoupons = function(){
+  document.querySelectorAll('.coupon').forEach(function(coupon){
+    setCouponOpened(coupon, false);
+  });
+  console.log('all coupons reset to unopened');
+};
+loadOpenedCoupons();
 document.querySelectorAll('.coupon').forEach(function(coupon){
+  if (openedCoupons[coupon.dataset.coupon]) coupon.classList.add('opened');
   function flip(){
     var on = coupon.classList.toggle('flipped');
     coupon.setAttribute('aria-pressed', on ? 'true' : 'false');
@@ -2646,19 +2711,48 @@ document.querySelectorAll('.coupon').forEach(function(coupon){
     var qrBtn = coupon.querySelector('.coupon-qr');
     if (qrBtn) qrBtn.tabIndex = on ? 0 : -1;
     if (on){
-      coupon.classList.remove('just-opened');
-      void coupon.offsetWidth; /* restart the pop */
-      coupon.classList.add('just-opened');
-      setTimeout(function(){ coupon.classList.remove('just-opened'); }, 560);
+      couponPulse(coupon);
       if (!openedCoupons[coupon.dataset.coupon]){
-        openedCoupons[coupon.dataset.coupon] = true;
-        coupon.classList.add('opened');
+        setCouponOpened(coupon, true);
         couponSparkles(coupon);
-        updateGiftProgress();
       }
     }
   }
+  /* Long-press (~1.2s) toggles opened state; the click that
+     follows the release is swallowed so it never also flips. */
+  var holdTimer = null, holdX = 0, holdY = 0, suppressClick = false;
+  function cancelHold(){
+    if (holdTimer){ clearTimeout(holdTimer); holdTimer = null; }
+  }
+  coupon.addEventListener('pointerdown', function(e){
+    suppressClick = false; /* a fresh press starts clean */
+    if (e.target.closest('a') || e.target.closest('[data-qr]')) return;
+    holdX = e.clientX; holdY = e.clientY;
+    cancelHold();
+    holdTimer = setTimeout(function(){
+      holdTimer = null;
+      suppressClick = true;
+      toggleCouponState(coupon);
+    }, 1200);
+  });
+  coupon.addEventListener('pointermove', function(e){
+    if (!holdTimer) return;
+    if (Math.abs(e.clientX - holdX) > 12 ||
+        Math.abs(e.clientY - holdY) > 12) cancelHold();
+  });
+  coupon.addEventListener('pointerup', cancelHold);
+  coupon.addEventListener('pointercancel', cancelHold);
+  coupon.addEventListener('pointerleave', cancelHold);
+  coupon.addEventListener('contextmenu', function(e){
+    if (holdTimer || suppressClick) e.preventDefault();
+  });
   coupon.addEventListener('click', function(e){
+    if (suppressClick){
+      suppressClick = false;
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     if (e.target.closest('a')) return; /* let the Spotify link be a link */
     var qr = e.target.closest('[data-qr]');
     if (qr){ e.stopPropagation(); openQr(qr); return; }
@@ -2669,6 +2763,7 @@ document.querySelectorAll('.coupon').forEach(function(coupon){
     if (e.key === 'Enter' || e.key === ' '){ e.preventDefault(); flip(); }
   });
 });
+updateGiftProgress();
 
 /* QR enlarge / save overlay */
 var qrLightbox = document.getElementById('qrLightbox');
